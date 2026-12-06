@@ -31,7 +31,10 @@ const CommsManager = (address) => {
     }
     for (let i = 0, length = events.length; i < length; i++) {
       observers[events[i]] = observers[events[i]] || [];
-      observers[events[i]].splice(observers[events[i]].indexOf(callback));
+      const index = observers[events[i]].indexOf(callback);
+      if (index !== -1) {
+        observers[events[i]].splice(index, 1);
+      }
     }
   };
 
@@ -42,10 +45,11 @@ const CommsManager = (address) => {
   };
 
   const subscribeOnce = (event, callback) => {
-    subscribe(event, (response) => {
+    const wrapper = (response) => {
       callback(response);
-      unsubscribe(event, callback);
-    });
+      unsubscribe(event, wrapper);
+    };
+    subscribe(event, wrapper);
   };
 
   const dispatch = (message) => {
@@ -111,6 +115,7 @@ const CommsManager = (address) => {
             message: "Websocket not connected",
           },
         });
+        return;
       }
 
       subscribeOnce(["ack", "error"], (response) => {
