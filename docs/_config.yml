@@ -130,7 +130,7 @@ author:
   links:
     - label: "Website"
       icon: "fas fa-fw fa-envelope-square"
-      url: jderobot.github.io
+      url: "https://jderobot.github.io"
     - label: "Community"
       icon: "fas fa-fw fa-link"
       url: "https://jderobot.github.io/community/"
