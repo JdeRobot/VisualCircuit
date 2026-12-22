@@ -14,8 +14,8 @@ import { convertToOld } from "./serialiser/converter";
 import BaseModel from "../components/blocks/common/base-model";
 import { count } from "console";
 import createBlockDialog from "../components/dialogs/blocks-dialog";
-import cloneDeep from 'lodash.clonedeep';
 import { PortModelOptions } from '@projectstorm/react-diagrams-core';
+import { createSnapshot, History, HistorySnapshot, HistoryState } from "./history";
 
 declare module '@projectstorm/react-diagrams-core' {
     export interface PortModelOptions {
@@ -31,10 +31,14 @@ class Editor {
     private BlockData: BlockData;
     
     
-    private stack: { model: DiagramModel, info: ProjectInfo, node: PackageBlockModel }[];
-    private stackOfBlock: { model: DiagramModel, info: ProjectInfo}[];
+    private stack: { model: DiagramModel, info: ProjectInfo, node: PackageBlockModel, history: History }[];
+    private stackOfBlock: HistorySnapshot[];
     private activeModel: DiagramModel;
     private blockCount: number = 0;
+    // Undo / redo history of the circuit level currently shown. Every level of the stack keeps its own.
+    private history: History;
+    private historyListeners: Set<(state: HistoryState) => void> = new Set();
+    private modelListeners: Set<() => void> = new Set();
 
     public engine: DiagramEngine;
 
@@ -62,6 +66,8 @@ class Editor {
             'selectedInputIds': [],
             'selectedOutputIds': []
         };
+        this.history = this.createHistory();
+        this.history.reset(this.takeSnapshot());
     }
 
     /**
@@ -115,7 +121,8 @@ class Editor {
             if (this.projectInfo.name === '' && filename !== '') {
                 this.projectInfo.name = filename;
             }
-            this.engine.setModel(model)
+            this.replaceActiveModel(model);
+            this.history.reset(this.takeSnapshot());
         }
     }
 
@@ -131,7 +138,8 @@ class Editor {
             'author': '',
             'image': ''
         }
-        this.engine.setModel(this.activeModel);
+        this.replaceActiveModel(this.activeModel);
+        this.history.reset(this.takeSnapshot());
     }
 
     /**
@@ -235,15 +243,13 @@ class Editor {
      * Opens a dialog box and saves the data entered to Block variable.
      */
     public async editBlock(): Promise<Boolean> {
+        // Record any pending change, then stop recording: the Input / Output blocks added below are
+        // temporary and are removed again by retriveCircuit.
+        this.checkpoint();
+        // Keep a serialised copy of the circuit, so that it can be restored after the block is saved.
+        this.stackOfBlock.push(this.takeSnapshot());
+        this.history.pause();
         try {
-    
-            // Create deep copies using lodash.cloneDeep
-            const activeModelCopy = cloneDeep(this.activeModel);
-            const projectInfoCopy = cloneDeep(this.projectInfo);
-
-            // Push the deep copies onto the stack
-            this.stackOfBlock.push({ model: activeModelCopy, info: projectInfoCopy });
-    
             // Open the block dialog and await the result
             const data = await createBlockDialog({ isOpen: true, getGInputsOutput: this.getGInputsOutput.bind(this) });
             this.BlockData = data;
@@ -256,19 +262,19 @@ class Editor {
         } catch (error) {
             console.error('Error in editBlock:', error);
             console.log('Block dialog closed');
+            // Nothing was changed, drop the copy and record again.
+            this.stackOfBlock.pop();
+            this.history.resume();
             return false;
         }
     }    
     
     public retriveCircuit(){
         if (this.stackOfBlock.length) {
-
-            const {model, info} = this.stackOfBlock.pop()!;
-            this.activeModel = model;
-            this.projectInfo = info;
-            this.engine.setModel(this.activeModel);
-            this.engine.repaintCanvas();
-
+            const snapshot = this.stackOfBlock.pop()!;
+            this.restoreSnapshot(snapshot);
+            this.history.resume();
+            this.history.rebase(snapshot);
         }
     }
     
@@ -298,6 +304,7 @@ class Editor {
             this.activeModel.addNode(block);
             // Once the block is added, the page has to rendered again, this is done by repainting the canvas.
             this.engine.repaintCanvas();
+            this.checkpoint();
         }
     }
 
@@ -378,6 +385,7 @@ class Editor {
         createProjectInfoDialog({isOpen: true, ...this.projectInfo})
         .then((data) => {
             this.projectInfo = data; 
+            this.checkpoint();
         })
         .catch(() => {
             console.log('Project Info dialog closed');
@@ -408,6 +416,7 @@ class Editor {
             this.activeModel.addNode(block);
             // Once the block is added, the page has to rendered again, this is done by repainting the canvas.
             this.engine.repaintCanvas();
+            this.checkpoint();
         }
     }
 
@@ -434,6 +443,7 @@ class Editor {
             });
             
             this.engine.repaintCanvas();
+            this.checkpoint();
         }
     }
 
@@ -442,20 +452,24 @@ class Editor {
      * @param node Block to be opened
      */
     public openPackage(node: PackageBlockModel) {
-        // Store the current project (model), project info and the block asked to open in stack, 
-        // so that it can be restored later. 
-        this.stack.push({model: this.activeModel, info: this.projectInfo, node: node});
-        // Create a new model and deserialise the block into it.
-        const model = new DiagramModel();
         const editor = node.model;
         if (editor) {
+            // Record any pending change of the current level before leaving it.
+            this.checkpoint();
+            // Store the current project (model), project info, the block asked to open and the
+            // history of the current level in stack, so that they can be restored later.
+            this.stack.push({model: this.activeModel, info: this.projectInfo, node: node, history: this.history});
+            // Create a new model and deserialise the block into it.
+            const model = new DiagramModel();
             model.deserializeModel(editor, this.engine);
-            this.activeModel = model;
             this.projectInfo = node.info;
             // Set the block as the current project (model)
-            this.engine.setModel(model)
+            this.replaceActiveModel(model);
             // By default lock the project
             this.setLock(true);
+            // The opened block gets its own history.
+            this.history = this.createHistory();
+            this.history.reset(this.takeSnapshot());
         }
     }
 
@@ -483,6 +497,8 @@ class Editor {
      */
     public setLock(lock: boolean) {
         this.activeModel.setLocked(lock);
+        // Undo / redo is not available while locked.
+        this.emitHistoryChange();
     }
 
     /**
@@ -496,16 +512,18 @@ class Editor {
             // Since the model could have changed, get new data for backend.
             const data = convertToOld(this.activeModel, this.projectInfo);
             // Get the parent model, project info and the current block being modified from the stack
-            const {model, info, node} = this.stack.pop()!;
+            const {model, info, node, history} = this.stack.pop()!;
             // Assign the modified data to the stored block object, as this is the one used in project.
             node.design = data.design;
             node.model = this.activeModel.serialize();
-            this.activeModel = model;
             this.projectInfo = info;
+            this.history = history;
             // Change the current model to the model got from the stack.
-            this.engine.setModel(this.activeModel);
+            this.replaceActiveModel(model);
 
             this.setLock(false);
+            // Changes made inside the block are one undo step of the parent circuit.
+            this.checkpoint();
         }
     }
 
@@ -517,6 +535,7 @@ class Editor {
         if (!this.locked()) {
             node.remove()
             this.engine.repaintCanvas();
+            this.checkpoint();
         }
     }
 
@@ -528,7 +547,142 @@ class Editor {
         if (!this.locked()) {
             await editBlock(node);
             this.engine.repaintCanvas();
+            this.checkpoint();
         }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /*                          Undo / Redo                               */
+    /* ------------------------------------------------------------------ */
+
+    private createHistory(): History {
+        return new History(() => this.emitHistoryChange());
+    }
+
+    /**
+     * Snapshot of the circuit currently shown.
+     */
+    private takeSnapshot(): HistorySnapshot {
+        return createSnapshot(this.activeModel.serialize(), this.projectInfo);
+    }
+
+    /**
+     * Make the given model the one shown and edited.
+     * `activeModel` and the engine model must always be the same object, otherwise blocks get added
+     * to a model that is not on screen. Listeners are told, so that the canvas widgets are mounted
+     * again for the new model objects instead of keeping state of the old ones.
+     */
+    private replaceActiveModel(model: DiagramModel): void {
+        this.activeModel = model;
+        this.engine.setModel(model);
+        this.modelListeners.forEach((listener) => listener());
+        this.engine.repaintCanvas();
+    }
+
+    /**
+     * Build a brand new model from a snapshot and show it.
+     * A new model is deserialised every time, so that no node, port or link object is shared
+     * between the history and the canvas. Zoom, offset and lock state of the screen are kept.
+     */
+    private restoreSnapshot(snapshot: HistorySnapshot): void {
+        const { model: serialisedModel, info } = JSON.parse(snapshot.json);
+        const current = this.activeModel;
+        const model = new DiagramModel();
+        model.deserializeModel(serialisedModel, this.engine);
+        model.setZoomLevel(current.getZoomLevel());
+        model.setOffset(current.getOffsetX(), current.getOffsetY());
+        // isLocked() is undefined on a new model and setLocked(undefined) defaults to locking.
+        model.setLocked(!!current.isLocked());
+        this.projectInfo = info;
+        this.replaceActiveModel(model);
+        // Links are attached to their ports asynchronously during deserialisation.
+        // Once that is done, use the restored model as the reference for the next change.
+        setTimeout(() => {
+            if (this.activeModel === model && !this.history.isPaused()) {
+                this.history.rebase(this.takeSnapshot());
+            }
+        }, 0);
+    }
+
+    /**
+     * Record the circuit on screen as an undo step, if it changed since the last step.
+     * Called after every editor action and after mouse / keyboard interactions on the canvas.
+     * @returns True if an undo step was added
+     */
+    public checkpoint(): boolean {
+        return this.history.record(this.takeSnapshot());
+    }
+
+    /**
+     * Undo the last change of the circuit shown.
+     * @returns True if something was undone
+     */
+    public undo(): boolean {
+        if (this.locked()) {
+            return false;
+        }
+        // Changes not recorded yet (e.g. typed values) are undone first.
+        this.checkpoint();
+        const snapshot = this.history.undo();
+        if (!snapshot) {
+            return false;
+        }
+        this.restoreSnapshot(snapshot);
+        return true;
+    }
+
+    /**
+     * Redo the last undone change of the circuit shown.
+     * @returns True if something was redone
+     */
+    public redo(): boolean {
+        if (this.locked()) {
+            return false;
+        }
+        // A pending change is a new edit, which clears the redo stack.
+        this.checkpoint();
+        const snapshot = this.history.redo();
+        if (!snapshot) {
+            return false;
+        }
+        this.restoreSnapshot(snapshot);
+        return true;
+    }
+
+    public canUndo(): boolean {
+        return !this.locked() && this.history.canUndo();
+    }
+
+    public canRedo(): boolean {
+        return !this.locked() && this.history.canRedo();
+    }
+
+    public getHistoryState(): HistoryState {
+        return { canUndo: this.canUndo(), canRedo: this.canRedo() };
+    }
+
+    /**
+     * Listen to changes of undo / redo availability.
+     * @returns Function to stop listening
+     */
+    public onHistoryChange(listener: (state: HistoryState) => void): () => void {
+        this.historyListeners.add(listener);
+        return () => { this.historyListeners.delete(listener); };
+    }
+
+    /**
+     * Listen to the shown model being replaced by another model object
+     * (undo, redo, open, new file, opening / leaving a block).
+     * @returns Function to stop listening
+     */
+    public onModelReplaced(listener: () => void): () => void {
+        this.modelListeners.add(listener);
+        return () => { this.modelListeners.delete(listener); };
+    }
+
+    private emitHistoryChange(): void {
+        const state = this.getHistoryState();
+        this.historyListeners.forEach((listener) => listener(state));
     }
 }
 

@@ -5,9 +5,10 @@ import LockOpenIcon from '@material-ui/icons/LockOpen';
 import {
     CanvasWidget
 } from '@projectstorm/react-canvas-core';
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import CanvasContainer from '../../components/canvas/canvas-container';
 import Editor from '../../core/editor';
+import { useHistoryShortcuts } from '../../core/history-shortcuts';
 import { useGlobalState } from '../../core/store';
 import './styles.scss';
 
@@ -25,11 +26,22 @@ function Board(props: BoardProps) {
 
     const { editor } = props;
     const { state } = useGlobalState();
+    // Changes every time the editor shows another model object (undo, redo, open file...).
+    const [canvasKey, setCanvasKey] = useState(0);
+
+    useEffect(() => {
+        return editor.onModelReplaced(() => setCanvasKey((key) => key + 1));
+    }, [editor]);
+
+    useHistoryShortcuts(editor);
 
     return <div id='board'>
         {state.showingPackage && <Toolbar editor={editor} />}
         <CanvasContainer>
-            <CanvasWidget engine={editor.engine} className='canvas' />
+            {/* The key mounts the canvas again for a new model. Block widgets keep local state
+                (code, values, ports) taken from their node, reusing them for the new node objects
+                with the same ids would leave them pointing to the old, removed nodes. */}
+            <CanvasWidget key={canvasKey} engine={editor.engine} className='canvas' />
         </CanvasContainer>
     </div>
 }
