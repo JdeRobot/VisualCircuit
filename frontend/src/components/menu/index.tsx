@@ -37,6 +37,12 @@ function MenuBar(props: MenuBarProps) {
     // State
     const [marketplaceOpen, setMarketplaceOpen] = useState(false);
     const [downloads, setDownloads] = useState<any[]>([]);
+    const [historyState, setHistoryState] = useState(editor.getHistoryState());
+
+    useEffect(() => {
+        setHistoryState(editor.getHistoryState());
+        return editor.onHistoryChange(setHistoryState);
+    }, [editor]);
 
     const loadDownloads = async () => {
         try {
@@ -162,6 +168,22 @@ function MenuBar(props: MenuBarProps) {
      */
     const editProjectInfo = (_event: ClickEvent) => {
         editor.editProjectInfo();
+    }
+
+    /**
+     * Callback for 'Undo' under 'Edit' menu.
+     * @param _event Mouse click event. Unused
+     */
+    const undo = (_event: ClickEvent) => {
+        editor.undo();
+    }
+
+    /**
+     * Callback for 'Redo' under 'Edit' menu.
+     * @param _event Mouse click event. Unused
+     */
+    const redo = (_event: ClickEvent) => {
+        editor.redo();
     }
 
     /**
@@ -302,6 +324,8 @@ function MenuBar(props: MenuBarProps) {
                 <Menu
                     menuButton={<Button className='menu-button'>Edit</Button>}
                     theming={isDark ? 'dark' : undefined}>
+                    <MenuItem onClick={undo} disabled={!historyState.canUndo}>Undo (Ctrl+Z)</MenuItem>
+                    <MenuItem onClick={redo} disabled={!historyState.canRedo}>Redo (Ctrl+Shift+Z)</MenuItem>
                     <MenuItem onClick={editProjectInfo}>Edit Project Information</MenuItem>
                 </Menu>
                 <Menu
