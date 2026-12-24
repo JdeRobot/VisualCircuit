@@ -1,4 +1,7 @@
-django
-django-environ
-django-cors-headers
-gunicorn
+# The production image (backend/Dockerfile) runs Python 3.7, where Django 3.2 is the
+# newest usable release. Django 3.2 does not run on Python 3.13+, hence the two pins.
+django==3.2.25; python_version < "3.10"
+django==5.2.20; python_version >= "3.10"
+django-environ==0.11.2
+django-cors-headers==4.1.0
+gunicorn==23.0.0
