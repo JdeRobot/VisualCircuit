@@ -91,3 +91,26 @@ jobs:
       - name: Run frontend test
         run: npm test -- --watchAll=false
         working-directory: frontend
+
+  backend-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.7 is the version of the production image (backend/Dockerfile)
+        python-version: ['3.7', '3.14']
+    container: python:${{ matrix.python-version }}-slim
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      DJANGO_SECRET_KEY: ci-test-key
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install backend dependencies
+        run: pip install -r requirements.txt
+
+      - name: Run backend tests
+        run: python manage.py test
