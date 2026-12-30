@@ -44,8 +44,29 @@ def get_number_or_default(num, default):
     try:
         num = float(num)
         return num
-    except ValueError:
+    except (ValueError, TypeError):
         return default
+
+
+def _collect_code_dependencies(script: str, script_name: str, project_dependencies: set) -> None:
+    """Extract third-party pip dependencies from a block's Python imports."""
+    try:
+        tree = ast.parse(script)
+    except SyntaxError as e:
+        print(f"Warning: Failed to parse AST for block {script_name}: {e}")
+        return
+
+    stdlib_names = getattr(sys, 'stdlib_module_names', set())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                module_name = alias.name.split('.')[0]
+                if module_name and module_name not in stdlib_names:
+                    project_dependencies.add(COMMON_PIP_ALIASES.get(module_name, module_name))
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            module_name = node.module.split('.')[0]
+            if module_name and module_name not in stdlib_names:
+                project_dependencies.add(COMMON_PIP_ALIASES.get(module_name, module_name))
 
 def syntheize_modules(data: dict, zipfile: InMemoryZip) -> Tuple[InMemoryZip, Dict[str, bool]]:
     '''Synthesize python code for different blocks as well as user code blocks.
@@ -91,22 +112,7 @@ def syntheize_modules(data: dict, zipfile: InMemoryZip) -> Tuple[InMemoryZip, Di
                         project_dependencies.update(BLOCK_DEPENDENCIES[script_name])
 
                     # AST automated dependency parsing
-                    try:
-                        tree = ast.parse(script)
-                        stdlib_names = getattr(sys, 'stdlib_module_names', set())
-                        for node in ast.walk(tree):
-                            module_name = None
-                            if isinstance(node, ast.Import):
-                                for alias in node.names:
-                                    module_name = alias.name.split('.')[0]
-                            elif isinstance(node, ast.ImportFrom) and node.module:
-                                module_name = node.module.split('.')[0]
-                            
-                            if module_name and module_name not in stdlib_names:
-                                pip_name = COMMON_PIP_ALIASES.get(module_name, module_name)
-                                project_dependencies.add(pip_name)
-                    except Exception as e:
-                        print(f"Warning: Failed to parse AST for block {script_name}: {e}")
+                    _collect_code_dependencies(script, script_name, project_dependencies)
 
                     script_name += dependency['package']['version'].replace('.', '')    # Append version number to the script name, removing dots
                     
@@ -159,6 +165,7 @@ def syntheize_modules(data: dict, zipfile: InMemoryZip) -> Tuple[InMemoryZip, Di
                 code_name = "Code_" + str(count)    # Generate a unique code name for the block
                 count += 1  # Increment the block counter
                 script = block['data']['code']  # Retrieve the script code from the block's data
+                _collect_code_dependencies(script, code_name, project_dependencies)
 
                 # Set the synchronization frequency, defaulting to 30
                 synhronize_frequency[block_id] = get_number_or_default(block['data'].get('frequency', 30), 30)
@@ -390,7 +397,7 @@ def synthesize(data: dict) -> Tuple[str, BytesIO]:
     zipfile = syntesize_extras(zipfile)
     
     if project_dependencies:
-        requirements_content = "\n".join(project_dependencies) + "\n"
+        requirements_content = "\n".join(sorted(project_dependencies)) + "\n"
         zipfile.append('requirements.txt', requirements_content)
 
     # Project name (zipfile name) 
