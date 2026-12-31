@@ -1,0 +1,42 @@
+name: Editor smoke test
+
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'frontend/**'
+      - '.github/first_test.py'
+      - '.github/workflows/editor-smoke.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  open-project:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build the editor
+        working-directory: frontend
+        run: |
+          npm ci --legacy-peer-deps
+          CI=false npm run build
+      - name: Test File > Open in Chrome
+        env:
+          VISUALCIRCUIT_URL: http://127.0.0.1:4000
+        run: |
+          python -m pip install 'selenium>=4.11,<5'
+          python -m http.server 4000 --bind 127.0.0.1 --directory frontend/build &
+          server=$!
+          trap 'kill "$server"' EXIT
+          curl --fail --retry 5 --retry-connrefused "$VISUALCIRCUIT_URL" -o /dev/null
+          python .github/first_test.py

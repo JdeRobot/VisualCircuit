@@ -56,6 +56,22 @@ For eg. `python -m venv .venv`
 In order to setup VC+ to use RoboticsAcademy and VisualCircuit together, follow the instructions given [here](/VC%2B/README.md)
 
 
+## Editor smoke test
+
+With the frontend running on port 4000 and Chrome installed, run the following
+from the repository root to check that **File > Open** activates the project
+file input.
+
+```sh
+python -m pip install 'selenium>=4.11,<5'
+python .github/first_test.py
+```
+
+Set `VISUALCIRCUIT_URL` to test a different editor URL. To use a Selenium
+server instead of local Chrome, set `SELENIUM_REMOTE_URL` to the server URL
+(for example, `http://localhost:4444`). The editor URL must be reachable from
+the browser on that server.
+
 <!-- CONTRIBUTING -->
 ## Contributing
 
