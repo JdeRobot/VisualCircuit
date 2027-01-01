@@ -57,6 +57,22 @@ pip install django-webpack-loader
 cd react_frontend/ && yarn install 
 ```
 
+## Run the VC+ tests
+
+From `VC+/`, with the Django dependencies installed, run `python manage.py test`.
+The tests use Django's test database and temporary project files. They do not
+require a running server or a webpack build.
+
+For the React tests, use Node.js 18 or newer. The existing `react-brace` peer
+dependency requires npm's legacy peer resolution. The tests do not need the
+native Sass build, so install without lifecycle scripts in a test checkout.
+
+```sh
+cd react_frontend
+npm ci --legacy-peer-deps --ignore-scripts
+npm test
+```
+
 ## Start Application
 
 #### Step 1: Start Frontend
